@@ -1,0 +1,352 @@
+<html>
+  <head>
+    <title>Training - initial dataset</title>
+    <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.15.0/dist/cdn.min.js"></script>
+    <style>
+      body { font-family: sans-serif; background: #0f0f1e; color: #e5e7eb; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 24px; }
+      canvas { border: 1px solid #333; background: #1a1a2e; }
+      .controls { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; justify-content: center; }
+      .param-group { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; }
+      .param { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: #9ca3af; }
+      .param input { width: 80px; padding: 6px 8px; border-radius: 6px; border: 1px solid #374151; background: #1f2937; color: #e5e7eb; }
+      .param input#numPoints { width: 90px; }
+      button { padding: 8px 16px; cursor: pointer; border: none; border-radius: 6px; background: #4ade80; color: #111; font-weight: 600; }
+      button:hover { background: #22c55e; }
+      button.secondary { background: #374151; color: #e5e7eb; }
+      button.secondary:hover { background: #4b5563; }
+      #arrowBtn { width:48px; height:48px; border-radius:50%; background:#fbbf24; color:#111; font-size:22px; font-weight:700; display:flex; align-items:center; justify-content:center; flex-shrink:0; }
+      #arrowBtn:hover { background:#f59e0b; }
+      #arrowBtn:disabled { opacity:0.45; cursor:not-allowed; }
+      .canvas-row { display:flex; gap:16px; align-items:center; justify-content:center; flex-wrap:wrap; }
+      .canvas-col { display:flex; flex-direction:column; align-items:center; gap:6px; }
+      .canvas-label { font-size:12px; color:#9ca3af; letter-spacing:0.4px; }
+      #info { font-size: 14px; color: #9ca3af; }
+      #boundaryInfo { font-size: 12px; color: #fbbf24; }
+      #trainInfo { font-size: 13px; color: #60a5fa; min-height:18px; }
+      a { color: #60a5fa; }
+    </style>
+  </head>
+  <body>
+    <div x-data="trainingApp()" x-init="init()" style="display:flex; flex-direction:column; align-items:center; gap:16px; width:100%; max-width:1100px;">
+      <h2>Training — initial dataset</h2>
+
+      <div style="display:flex; gap:20px; align-items:flex-start; justify-content:center; flex-wrap:wrap; width:100%;">
+        <!-- LEFT: all initial-data controls + canvas + info -->
+        <div id="leftPanel" style="display:flex; flex-direction:column; align-items:center; gap:12px; flex:1; min-width:380px; max-width:500px; background:#15152a; border:1px solid #2a2a4a; border-radius:10px; padding:16px;">
+          <div class="controls">
+            <div class="param-group">
+              <label class="param">Points<input id="numPoints" type="number" x-model.number="n" min="10" max="1000" step="10"></label>
+              <label class="param">w₀<input id="w0" type="number" x-model.number="w0" step="0.1"></label>
+              <label class="param">w₁<input id="w1" type="number" x-model.number="w1" step="0.1"></label>
+              <label class="param">bias<input id="bias" type="number" x-model.number="b" step="0.1"></label>
+            </div>
+            <button @click="generate()">Random points</button>
+            <button class="secondary" @click="clear()">Clear</button>
+          </div>
+          <div class="canvas-col">
+            <div class="canvas-label">Initial</div>
+            <canvas x-ref="cv" width="400" height="400"></canvas>
+          </div>
+          <div id="info" x-text="info">Click "Random points" to generate initial dataset</div>
+          <div id="boundaryInfo" x-text="boundaryLabel"></div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:center;">
+            <button id="toggleLineBtn" @click="showLine = !showLine; draw()" x-text="showLine ? 'Hide line' : 'Show line'" class="secondary" style="background:#374151; color:#e5e7eb;">Hide line</button>
+            <button id="showPointsBtn" @click="showPoints = !showPoints" x-text="showPoints ? 'Hide points' : 'Show all points'" :disabled="pts.length===0" :style="pts.length===0 ? 'opacity:0.5;cursor:not-allowed' : ''">Show all points</button>
+          </div>
+          <div id="pointsDiv" x-show="showPoints" x-transition style="width:100%;">
+            <div style="font-family:monospace; font-size:12px; background:#1f2937; border:1px solid #374151; padding:10px; border-radius:6px; max-height:260px; overflow:auto; white-space:pre; word-break:break-all;">
+              <template x-if="pts.length===0"><div>No points yet — click "Random points"</div></template>
+              <template x-if="pts.length>0">
+                <div>
+                  <div>X = [</div>
+                  <template x-for="(p,i) in pts" :key="i">
+                    <div style="display:flex; gap:10px; padding-left:8px;">
+                      <span style="color:#6b7280; min-width:36px; text-align:right; user-select:none;" x-text="String(i).padStart(3)"></span>
+                      <span x-text="`(${p.x.toFixed(4)}, ${p.y.toFixed(4)})` + (i < pts.length - 1 ? ',' : '')"></span>
+                    </div>
+                  </template>
+                  <div>]</div>
+                </div>
+              </template>
+            </div>
+          </div>
+        </div>
+
+        <button id="arrowBtn" @click="startTraining()" :disabled="pts.length===0 && !trainRunning" :title="pts.length===0 ? 'Generate points first' : 'Start live training →' " style="align-self:center;">&rarr;</button>
+
+        <!-- RIGHT: live training canvas + message together -->
+        <div id="rightPanel" style="display:flex; flex-direction:column; align-items:center; gap:12px; flex:1; min-width:380px; max-width:500px; background:#15152a; border:1px solid #2a2a4a; border-radius:10px; padding:16px;">
+          <!-- spacer to top-align canvases with left panel (controls height) -->
+          <div class="controls" style="visibility:hidden; pointer-events:none;" aria-hidden="true">
+            <div class="param-group">
+              <label class="param">Points<input type="number" value="200"></label>
+              <label class="param">w₀<input type="number" value="0.5"></label>
+              <label class="param">w₁<input type="number" value="0.3"></label>
+              <label class="param">bias<input type="number" value="0"></label>
+            </div>
+            <button>Random points</button>
+            <button class="secondary">Clear</button>
+          </div>
+          <div class="canvas-col" style="margin-top:-2px;">
+            <div class="canvas-label">Live training</div>
+            <canvas x-ref="cvTrain" width="400" height="400"></canvas>
+          </div>
+          <div id="trainInfo" x-text="trainInfo" style="min-height:38px; text-align:center;"></div>
+        </div>
+      </div>
+
+      <p><a href="/">← back to live training</a></p>
+    </div>
+
+    <script>
+    function trainingApp(){
+      return {
+        n: 200,
+        w0: 0.5,
+        w1: -0.3,
+        b: 0.0,
+        pts: [],
+        info: 'Click "Random points" to generate initial dataset',
+        boundaryLabel: '',
+        trainInfo: 'Live training: click → to start',
+        showPoints: false,
+        showLine: true,
+        trainRunning: false,
+        es: null,
+        abortController: null,
+        CX: 200,
+        S: 60,
+
+        randn(){
+          let u=0,v=0;
+          while(!u) u=Math.random();
+          v=Math.random();
+          return Math.sqrt(-2*Math.log(u))*Math.cos(6.283*v);
+        },
+
+        init(){
+          this.draw();
+          this.drawTrainEmpty();
+          this.$watch('w0', () => this.draw());
+          this.$watch('w1', () => this.draw());
+          this.$watch('b', () => this.draw());
+          // ensure canvases top-aligned: arrow vertically centered with canvases (not panels)
+          this.$nextTick(() => {
+            const spacer = document.querySelector('#rightPanel .controls');
+            const arrow = document.getElementById('arrowBtn');
+            if(spacer && arrow){
+              const spacerH = spacer.offsetHeight || 56;
+              const canvasTop = 16 + spacerH + 12 + 6 + 12;
+              const canvasMid = canvasTop + 200;
+              arrow.style.alignSelf = 'flex-start';
+              arrow.style.marginTop = (canvasMid - 24) + 'px';
+            }
+          });
+        },
+
+        generate(){
+          const n = Math.min(1000, Math.max(10, parseInt(this.n,10) || 200));
+          this.n = n;
+          const w0 = parseFloat(this.w0) || 0;
+          const w1 = parseFloat(this.w1) || 0;
+          const b = parseFloat(this.b) || 0;
+          this.pts = [];
+          for(let i=0;i<n;i++){
+            const x=this.randn(), y=this.randn();
+            const l = (x*w0 + y*w1 + b > 0) ? 1 : 0;
+            this.pts.push({x,y,l});
+          }
+          this.draw();
+          // reset live canvas to show new initial pts
+          if(!this.trainRunning) this.drawTrainEmpty();
+        },
+
+        clear(){
+          this.pts = [];
+          this.showPoints = false;
+          this.draw();
+          if(!this.trainRunning) this.drawTrainEmpty();
+        },
+
+        get pointsText(){
+          if(this.pts.length===0) return 'No points yet — click "Random points"';
+          return 'X = [\n' + this.pts.map(p => `  (${p.x.toFixed(4)}, ${p.y.toFixed(4)})`).join(',\n') + '\n]';
+        },
+
+        drawAxesOn(ctx){
+          const CX=this.CX;
+          ctx.strokeStyle='#9ca3af'; ctx.lineWidth=1;
+          ctx.beginPath(); ctx.moveTo(0, CX); ctx.lineTo(400, CX); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(CX, 0); ctx.lineTo(CX, 400); ctx.stroke();
+          ctx.fillStyle='#9ca3af';
+          ctx.beginPath(); ctx.moveTo(400, CX); ctx.lineTo(392, CX-4); ctx.lineTo(392, CX+4); ctx.closePath(); ctx.fill();
+          ctx.beginPath(); ctx.moveTo(CX, 0); ctx.lineTo(CX-4, 8); ctx.lineTo(CX+4, 8); ctx.closePath(); ctx.fill();
+          ctx.strokeStyle='#6b7280'; ctx.lineWidth=1;
+          ctx.fillStyle='#9ca3af'; ctx.font='10px sans-serif';
+          ctx.textAlign='center'; ctx.textBaseline='top';
+          for(let i=-3;i<=3;i++) if(i!==0){
+            const px = CX + i*this.S;
+            ctx.beginPath(); ctx.moveTo(px, CX-4); ctx.lineTo(px, CX+4); ctx.stroke();
+            ctx.fillText(String(i), px, CX+6);
+          }
+          ctx.textAlign='left'; ctx.textBaseline='middle';
+          for(let i=-3;i<=3;i++) if(i!==0){
+            const py = CX - i*this.S;
+            ctx.beginPath(); ctx.moveTo(CX-4, py); ctx.lineTo(CX+4, py); ctx.stroke();
+            ctx.fillText(String(i), CX+6, py);
+          }
+          ctx.fillStyle='#d1d5db'; ctx.font='12px sans-serif';
+          ctx.fillText('x', 385, CX-10);
+          ctx.fillText('y', CX+10, 12);
+          ctx.font='10px sans-serif'; ctx.fillText('0', CX+5, CX+6);
+        },
+
+        drawAxes(ctx){ this.drawAxesOn(ctx); },
+
+        drawBoundary(ctx,w0,w1,b){
+          if(Math.abs(w1) > 1e-6){
+            const x0=-3.5, x1=3.5;
+            const y0=-(w0*x0 + b)/w1;
+            const y1=-(w0*x1 + b)/w1;
+            ctx.strokeStyle='#fbbf24'; ctx.lineWidth=2;
+            ctx.beginPath();
+            ctx.moveTo(this.CX + x0*this.S, this.CX - y0*this.S);
+            ctx.lineTo(this.CX + x1*this.S, this.CX - y1*this.S);
+            ctx.stroke();
+            return `w=[${w0}, ${w1}] b=${b}`;
+          } else if(Math.abs(w0) > 1e-6){
+            const x = -b / w0;
+            ctx.strokeStyle='#fbbf24'; ctx.lineWidth=2;
+            ctx.beginPath();
+            ctx.moveTo(this.CX + x*this.S, 0);
+            ctx.lineTo(this.CX + x*this.S, 400);
+            ctx.stroke();
+            return `w=[${w0}, ${w1}] b=${b} (vertical)`;
+          } else {
+            return `w=[${w0}, ${w1}] b=${b} (no line — w≈0)`;
+          }
+        },
+
+        draw(){
+          const cv = this.$refs.cv;
+          if(!cv) return;
+          const ctx = cv.getContext('2d');
+          const w0 = parseFloat(this.w0) || 0;
+          const w1 = parseFloat(this.w1) || 0;
+          const b = parseFloat(this.b) || 0;
+          ctx.fillStyle='#1a1a2e'; ctx.fillRect(0,0,400,400);
+          this.drawAxes(ctx);
+          if(this.showLine){
+            const label = this.drawBoundary(ctx,w0,w1,b);
+            this.boundaryLabel = `initial boundary: ${label}`;
+          } else {
+            this.boundaryLabel = `initial boundary: hidden (w=[${w0}, ${w1}] b=${b})`;
+          }
+          for(const p of this.pts){
+            ctx.beginPath();
+            ctx.arc(this.CX+p.x*this.S, this.CX-p.y*this.S, 3, 0, 6.283);
+            ctx.fillStyle=p.l?'#4ade80':'#f87171'; ctx.fill();
+          }
+          if(this.pts.length){
+            const n1 = this.pts.filter(p=>p.l===1).length;
+            const n0 = this.pts.length - n1;
+            this.info = `${this.pts.length} points — green: ${n1} / red: ${n0}  (rule: ${w0}·x + ${w1}·y + ${b} > 0)`;
+          } else {
+            this.info = 'Click "Random points" to generate initial dataset';
+          }
+        },
+
+        drawTrainEmpty(){
+          const cv = this.$refs.cvTrain;
+          if(!cv) return;
+          const ctx = cv.getContext('2d');
+          ctx.fillStyle='#1a1a2e'; ctx.fillRect(0,0,400,400);
+          this.drawAxesOn(ctx);
+          // live canvas shows NO estimate line until live update starts
+          if(this.pts.length){
+            for(const p of this.pts){
+              ctx.beginPath();
+              ctx.arc(this.CX+p.x*this.S, this.CX-p.y*this.S, 3, 0, 6.283);
+              ctx.fillStyle=p.l?'#4ade80':'#f87171'; ctx.fill();
+            }
+          } else {
+            ctx.fillStyle='#6b7280'; ctx.font='12px sans-serif'; ctx.textAlign='center';
+            ctx.fillText('click → to start', 200, 200);
+          }
+        },
+
+        drawTrain(s){
+          const cv = this.$refs.cvTrain;
+          if(!cv) return;
+          const ctx = cv.getContext('2d');
+          ctx.fillStyle='#1a1a2e'; ctx.fillRect(0,0,400,400);
+          this.drawAxesOn(ctx);
+          // points: use initial pts if available, else fallback 200 randn with true rule (for demo)
+          let trainPts = this.pts;
+          if(trainPts.length===0){
+            // fallback demo points (same as home.html) so canvas not empty before user generates
+            trainPts = [];
+            // deterministic-ish fallback: generate 200 with true rule 1.5x+y>0.5 for display until user provides data
+            for(let i=0;i<200;i++){ const x=this.randn(), y=this.randn(); trainPts.push({x,y,l:(x*1.5+y-0.5)>0?1:0}); }
+          }
+          for(const p of trainPts){
+            ctx.beginPath();
+            ctx.arc(this.CX+p.x*this.S, this.CX-p.y*this.S, 3, 0, 6.283);
+            ctx.fillStyle=p.l?'#4ade80':'#f87171'; ctx.fill();
+          }
+          if(s.w && s.w[1]!==0){
+            ctx.strokeStyle='#fbbf24'; ctx.lineWidth=2;
+            ctx.beginPath();
+            ctx.moveTo(0, this.CX-(-(s.w[0]*(-3)+s.b)/s.w[1])*this.S);
+            ctx.lineTo(400,this.CX-(-(s.w[0]*(3)+s.b)/s.w[1])*this.S);
+            ctx.stroke();
+          }
+          this.trainInfo = `epoch ${s.epoch} | loss ${s.loss} | acc ${(s.acc*100).toFixed(0)}% | w=[${s.w[0]}, ${s.w[1]}] b=${s.b}`;
+        },
+
+        startTraining(){
+          // abort previous training if any
+          if(this.abortController){ try{this.abortController.abort();}catch(e){} this.abortController=null; }
+          if(this.es){ try{this.es.close();}catch(e){} this.es=null; }
+          this.trainRunning = true;
+          this.trainInfo = 'training...';
+          const payload = { pts: this.pts };
+          const controller = new AbortController();
+          this.abortController = controller;
+          fetch('/api/train', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(payload),
+            signal: controller.signal
+          }).then(response => {
+            if(!response.ok) throw new Error('train failed '+response.status);
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
+            const pump = () => reader.read().then(({done, value}) => {
+              if(done){ this.trainRunning=false; this.abortController=null; return; }
+              buffer += decoder.decode(value, {stream:true});
+              let parts = buffer.split('\n\n');
+              buffer = parts.pop();
+              for(const part of parts){
+                const trimmed = part.trim();
+                if(trimmed.startsWith('data: ')){
+                  const s = JSON.parse(trimmed.slice(6));
+                  this.drawTrain(s);
+                  if(s.epoch>=199){ try{reader.cancel();}catch(e){} this.trainRunning=false; this.abortController=null; return; }
+                }
+              }
+              return pump();
+            });
+            return pump();
+          }).catch(e => {
+            if(e.name === 'AbortError') return;
+            this.trainRunning=false; this.abortController=null;
+            this.trainInfo += ' — error';
+          });
+        }
+      }
+    }
+    </script>
+  </body>
+</html>
