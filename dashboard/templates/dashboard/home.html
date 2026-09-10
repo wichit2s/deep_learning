@@ -1,0 +1,54 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>wk11 — Timeseries Jena live</title>
+  <style>
+    body{font-family:sans-serif;background:#0f0f1e;color:#e5e7eb;display:flex;flex-direction:column;align-items:center;gap:16px;padding:24px}
+    canvas{border:1px solid #333;background:#1a1a2e}
+    #info{font-size:14px;color:#9ca3af}
+    a{color:#60a5fa;text-decoration:none}
+    a:hover{text-decoration:underline}
+    .card{background:#15152a;border:1px solid #2a2a4a;border-radius:10px;padding:16px;max-width:700px;width:100%;text-align:center}
+  </style>
+</head>
+<body>
+  <h2>wk11 — Jena Climate Timeseries (RNN / LSTM / GRU)</h2>
+  <div class="card">
+    <p style="color:#9ca3af;font-size:14px">Live dashboard for Jena Temperature prediction.<br>
+    <code>RNN</code> · <code>LSTM 1×64×2</code> · <code>GRU</code> — MinMaxScaler · lookback=60 · SSE streaming</p>
+    <p><a href="/training/">→ Training dashboard (live SSE)</a> &nbsp;|&nbsp; <a href="/predict/">→ Predict with saved model</a> &nbsp;|&nbsp; <a href="/api/jena/preview?n=800">/api/jena/preview</a></p>
+    <canvas id="cv" width="700" height="220"></canvas>
+    <div id="info">loading Jena preview…</div>
+    <p style="font-size:12px;color:#6b7280">Dataset: Jena Climate 2009–2016 (synthetic fallback when CSV missing) · <code>T (degC)</code> every 10 min · slide wk11</p>
+  </div>
+  <p style="font-size:12px;color:#6b7280"><a href="/admin/">admin</a> · <a href="/api/models">api/models</a> · <a href="https://wichit2s.github.io/_static/courses/dl/wk11.html" target="_blank">slides wk11</a></p>
+<script>
+const cv=document.getElementById('cv'), ctx=cv.getContext('2d');
+function draw(data){
+  ctx.fillStyle='#1a1a2e'; ctx.fillRect(0,0,cv.width,cv.height);
+  if(!data||!data.values||data.values.length===0){ ctx.fillStyle='#6b7280'; ctx.font='13px sans-serif'; ctx.textAlign='center'; ctx.fillText('no data',350,110); return; }
+  const v=data.values; const n=v.length;
+  let mn=Math.min(...v), mx=Math.max(...v);
+  const pad=12; mn-=1; mx+=1;
+  // grid
+  ctx.strokeStyle='#2a2a4a'; ctx.lineWidth=1;
+  for(let i=0;i<5;i++){ const y=pad+(cv.height-2*pad)*i/4; ctx.beginPath(); ctx.moveTo(pad,y); ctx.lineTo(cv.width-pad,y); ctx.stroke(); }
+  // line
+  ctx.strokeStyle='#4ade80'; ctx.lineWidth=1.5; ctx.beginPath();
+  v.forEach((val,i)=>{
+    const x=pad + (cv.width-2*pad)*i/(n-1);
+    const y=pad + (cv.height-2*pad)*(1-(val-mn)/(mx-mn));
+    if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+  }); ctx.stroke();
+  ctx.fillStyle='#9ca3af'; ctx.font='11px monospace'; ctx.textAlign='left';
+  ctx.fillText(`${mn.toFixed(1)}°C`, pad, cv.height-4);
+  ctx.textAlign='right'; ctx.fillText(`${mx.toFixed(1)}°C`, cv.width-pad, 12);
+  ctx.textAlign='center'; ctx.fillStyle='#6b7280'; ctx.font='11px sans-serif';
+  ctx.fillText(`Jena T (degC) — ${n} points — ${data.total?data.total+' total':''}`,350,cv.height-4);
+  document.getElementById('info').textContent=`offset ${data.offset} — preview ${n} / ${data.total||'?'} — range [${mn.toFixed(1)}, ${mx.toFixed(1)}] °C`;
+}
+fetch('/api/jena/preview?n=900').then(r=>r.json()).then(draw).catch(()=>draw(null));
+</script>
+</body>
+</html>

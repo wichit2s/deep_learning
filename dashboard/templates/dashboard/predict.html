@@ -1,0 +1,203 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Predict — Jena Timeseries</title>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.15.0/dist/cdn.min.js"></script>
+  <style>
+    body{font-family:sans-serif;background:#0f0f1e;color:#e5e7eb;display:flex;flex-direction:column;align-items:center;gap:14px;padding:18px}
+    canvas{border:1px solid #333;background:#1a1a2e;border-radius:6px}
+    a{color:#60a5fa}
+    .controls{display:flex;gap:8px;flex-wrap:wrap;align-items:end;justify-content:center}
+    .param{display:flex;flex-direction:column;gap:2px;font-size:11px;color:#9ca3af}
+    .param select,.param input{padding:5px 6px;border-radius:6px;border:1px solid #374151;background:#1f2937;color:#e5e7eb;font-size:12px}
+    .param input{width:70px}
+    button{padding:7px 14px;cursor:pointer;border:none;border-radius:6px;background:#60a5fa;color:#111;font-weight:700}
+    button:hover{background:#3b82f6}
+    button.secondary{background:#374151;color:#e5e7eb}
+    button:disabled{opacity:0.45;cursor:not-allowed}
+    .card{background:#15152a;border:1px solid #2a2a4a;border-radius:10px;padding:14px}
+    #predInfo{font-size:12px;color:#60a5fa;min-height:16px;text-align:center;font-family:monospace}
+    .model-info{font-size:11px;color:#d1d5db;background:#1f2937;border:1px solid #374151;border-radius:6px;padding:8px;width:100%;box-sizing:border-box}
+  </style>
+</head>
+<body>
+<div x-data="predApp()" x-init="init()" style="display:flex;flex-direction:column;align-items:center;gap:14px;width:100%;max-width:1100px">
+  <h2 style="margin:4px 0">wk11 — Predict Jena T — <code>multi-step</code> rolling</h2>
+  <p style="font-size:12px;color:#9ca3af;max-width:820px;text-align:center;margin:0">
+    Select a saved <code>LSTM/RNN/GRU</code> and run <b>multi-step</b> prediction (slide 15: <code>predict_multi</code> — feed prediction back as input). Error accumulates with steps.
+  </p>
+
+  <div class="card" style="display:flex;flex-direction:column;gap:10px;align-items:center;width:100%">
+    <div class="controls" style="width:100%">
+      <label class="param" style="flex:1;min-width:260px">Saved model
+        <select x-model="selectedId" @change="onSelect()" style="width:100%">
+          <option value="">-- select model --</option>
+          <template x-for="m in models" :key="m.id">
+            <option :value="String(m.id)" x-text="`#${m.id} ${m.model_type.toUpperCase()} lb=${m.lookback} h=${m.hidden_size}x${m.num_layers} ep=${m.epochs} MAE ${m.mae!==null?Number(m.mae).toFixed(2):'—'} ${m.create_on?m.create_on.slice(0,19).replace('T',' '):''}`"></option>
+          </template>
+        </select>
+      </label>
+      <button class="secondary" @click="fetchModels()">↻</button>
+      <label class="param">Steps<input type="number" x-model.number="steps" min="1" max="100"></label>
+      <label class="param">Offset<input type="number" x-model.number="offset" min="0" step="200"></label>
+      <button @click="predict()" :disabled="!selectedId">▶ Predict</button>
+    </div>
+    <div x-show="models.length===0" style="font-size:12px;color:#f87171">No saved models — train one on <a href="/training/">/training/</a></div>
+    <div x-show="selected" class="model-info">
+      <div style="display:flex;gap:12px;flex-wrap:wrap;justify-content:space-between">
+        <span>Model <b x-text="selected?`#${selected.id} ${selected.model_type.toUpperCase()}`:''"></b></span>
+        <span>lookback <b x-text="selected?selected.lookback:''"></b></span>
+        <span>hidden <b x-text="selected?`${selected.hidden_size}x${selected.num_layers}`:''"></b></span>
+        <span>train <b x-text="selected?selected.train_loss?.toFixed(4):''"></b> val <b x-text="selected?selected.val_loss?.toFixed(4):''"></b></span>
+        <span>mae <b x-text="selected&&selected.mae!==null?Number(selected.mae).toFixed(3):'—'"></b></span>
+      </div>
+      <div style="margin-top:4px;color:#9ca3af" x-text="selected?`file: ${selected.file_path}`:''"></div>
+    </div>
+    <div id="predInfo" x-text="predInfo"></div>
+  </div>
+
+  <div style="display:flex;gap:14px;flex-wrap:wrap;justify-content:center;width:100%">
+    <div class="card" style="flex:1;min-width:340px;display:flex;flex-direction:column;align-items:center;gap:6px">
+      <div style="font-size:11px;color:#9ca3af">History window (lookback) + future predictions</div>
+      <canvas x-ref="predCv" width="520" height="220"></canvas>
+      <div style="font-size:11px;color:#6b7280">green = history · blue = predicted · red = actual (if offset overlaps test) — multi-step rolling</div>
+    </div>
+    <div class="card" style="flex:1;min-width:340px;display:flex;flex-direction:column;gap:6px">
+      <div style="font-size:11px;color:#9ca3af">Controls & Jena slice</div>
+      <canvas x-ref="sliceCv" width="520" height="120"></canvas>
+      <div class="controls">
+        <button class="secondary" @click="randomWindow()">Random window</button>
+        <button class="secondary" @click="shift(-200)">◀ shift</button>
+        <button class="secondary" @click="shift(200)">shift ▶</button>
+      </div>
+      <div style="font-size:11px;color:#6b7280">Use offset to pick different Jena region. “Random window” picks a window from Jena preview.</div>
+    </div>
+  </div>
+
+  <div class="card" style="width:100%">
+    <div style="font-family:monospace;font-size:11px;background:#0f172a;border:1px solid #1e293b;border-radius:6px;padding:8px;max-height:160px;overflow:auto;white-space:pre" x-text="detailText || '— no prediction yet —'"></div>
+    <div style="display:flex;gap:8px;justify-content:center;margin-top:8px"><a href="/">← home</a> · <a href="/training/">→ training</a> · <a href="/api/models">/api/models</a></div>
+  </div>
+</div>
+
+<script>
+function predApp(){
+  return {
+    models:[], selectedId:'', selected:null,
+    steps:12, offset: 20000,
+    jena:null, jenaTotal:0,
+    hist:[], pred:[], actual:[], predInfo:'Select a model and click Predict', detailText:'',
+
+    init(){ this.fetchModels(); this.fetchJena(); },
+
+    fetchJena(){
+      fetch('/api/jena/preview?n=1200&offset='+this.offset).then(r=>r.json()).then(d=>{
+        this.jena=d.values; this.jenaTotal=d.total; this.drawSlice();
+      }).catch(()=>{});
+    },
+
+    fetchModels(){
+      fetch('/api/models').then(r=>r.json()).then(d=>{ this.models=d; if(this.selectedId) this.onSelect(); }).catch(()=>{});
+    },
+
+    onSelect(){
+      this.selected=this.models.find(m=>String(m.id)===this.selectedId)||null;
+      if(this.selected) this.offset=this.selected.train_size||20000;
+      this.fetchJena();
+    },
+
+    shift(dx){ this.offset=Math.max(0,this.offset+dx); this.fetchJena(); },
+
+    randomWindow(){
+      if(!this.jenaTotal) return;
+      this.offset=Math.floor(Math.random()*(Math.max(0,this.jenaTotal-2000)));
+      this.fetchJena();
+    },
+
+    drawSlice(){
+      const cv=this.$refs.sliceCv; if(!cv) return; const ctx=cv.getContext('2d');
+      const W=cv.width,H=cv.height; ctx.fillStyle='#1a1a2e'; ctx.fillRect(0,0,W,H);
+      const vals=this.jena; if(!vals||vals.length<2){ ctx.fillStyle='#6b7280'; ctx.font='12px sans-serif'; ctx.textAlign='center'; ctx.fillText('loading Jena slice…',W/2,H/2); return; }
+      let mn=Math.min(...vals), mx=Math.max(...vals); if(mx===mn) mx=mn+1; const pad=10;
+      ctx.strokeStyle='#4ade80'; ctx.lineWidth=1.2; ctx.beginPath();
+      vals.forEach((v,i)=>{ const x=pad+(W-2*pad)*i/(vals.length-1); const y=pad+(H-2*pad)*(1-(v-mn)/(mx-mn)); if(i===0)ctx.moveTo(x,y); else ctx.lineTo(x,y); }); ctx.stroke();
+      if(this.selected){ const lb=this.selected.lookback||60; const x0=pad+(W-2*pad)*(0); const x1=pad+(W-2*pad)*(lb/(vals.length)); ctx.fillStyle='rgba(96,165,250,0.18)'; ctx.fillRect(x0,pad, x1-x0, H-2*pad); ctx.fillStyle='#60a5fa'; ctx.font='10px sans-serif'; ctx.fillText('window '+lb, x0+4, pad+12); }
+      ctx.fillStyle='#6b7280'; ctx.font='10px monospace'; ctx.textAlign='left'; ctx.fillText('offset '+this.offset,W-110,12);
+    },
+
+    drawPred(){
+      const cv=this.$refs.predCv; if(!cv) return; const ctx=cv.getContext('2d');
+      const W=cv.width,H=cv.height; ctx.fillStyle='#1a1a2e'; ctx.fillRect(0,0,W,H);
+      if(this.hist.length===0 && this.pred.length===0){
+        ctx.fillStyle='#6b7280'; ctx.font='12px sans-serif'; ctx.textAlign='center'; ctx.fillText('run Predict to see rolling forecast',W/2,H/2); return;
+      }
+      const hist=this.hist, pred=this.pred, actual=this.actual;
+      let all=[...hist, ...pred]; if(actual&&actual.length) all=all.concat(actual);
+      let mn=Math.min(...all), mx=Math.max(...all); if(mx===mn) mx=mn+1; const padY=(mx-mn)*0.15; mn-=padY; mx+=padY;
+      const pad=28;
+      const total=hist.length+Math.max(pred.length, actual?actual.length:0);
+      const xFor=(i)=> pad+(W-2*pad)*i/(Math.max(1,total-1));
+      const yFor=(v)=> pad+(H-2*pad)*(1-(v-mn)/(mx-mn));
+      // grid
+      ctx.strokeStyle='#2a2a4a'; ctx.lineWidth=1; for(let i=0;i<4;i++){ const y=pad+(H-2*pad)*i/3; ctx.beginPath(); ctx.moveTo(pad,y); ctx.lineTo(W-pad,y); ctx.stroke(); }
+      // hist green
+      ctx.strokeStyle='#4ade80'; ctx.lineWidth=1.5; ctx.beginPath();
+      hist.forEach((v,i)=>{ const x=xFor(i), y=yFor(v); if(i===0)ctx.moveTo(x,y); else ctx.lineTo(x,y); }); ctx.stroke();
+      // actual red dashed if present
+      if(actual&&actual.length){
+        ctx.strokeStyle='#f87171'; ctx.setLineDash([6,4]); ctx.lineWidth=1.5; ctx.beginPath();
+        actual.forEach((v,i)=>{ const x=xFor(hist.length+i), y=yFor(v); if(i===0)ctx.moveTo(x,y); else ctx.lineTo(x,y); }); ctx.stroke(); ctx.setLineDash([]);
+      }
+      // pred blue
+      ctx.strokeStyle='#60a5fa'; ctx.lineWidth=1.8; ctx.beginPath();
+      pred.forEach((v,i)=>{ const x=xFor(hist.length+i), y=yFor(v); if(i===0){ const y0=yFor(hist[hist.length-1]); ctx.moveTo(xFor(hist.length-1),y0); ctx.lineTo(x,y);} else ctx.lineTo(x,y); }); ctx.stroke();
+      // junction dot
+      if(hist.length){
+        const x=xFor(hist.length-1), y=yFor(hist[hist.length-1]);
+        ctx.fillStyle='#e5e7eb'; ctx.beginPath(); ctx.arc(x,y,3,0,6.283); ctx.fill();
+      }
+      ctx.fillStyle='#9ca3af'; ctx.font='10px monospace'; ctx.textAlign='left'; ctx.fillText(mx.toFixed(1)+'°C',4,pad+8); ctx.fillText(mn.toFixed(1)+'°C',4,H-pad);
+      ctx.fillStyle='#fbbf24'; ctx.textAlign='center'; ctx.font='11px sans-serif';
+      ctx.fillText('history '+hist.length+' → forecast '+pred.length, W/2, H-4);
+    },
+
+    async predict(){
+      if(!this.selectedId) return;
+      this.predInfo='predicting…';
+      // need lookback window from Jena slice: take window ending at offset+some pos
+      // For simplicity, window = jena slice segment: choose stable segment start
+      // Use offset as pointer into full Jena series: fetch window via /api/jena/preview with n=lookback+steps and offset
+      const lb=this.selected?this.selected.lookback:60;
+      // Ensure jena data large enough; if not fetch fresh window
+      let windowVals=null;
+      try{
+        const r=await fetch(`/api/jena/preview?n=${lb+this.steps}&offset=${this.offset}`);
+        const d=await r.json();
+        // window = first lb values, actual = next steps
+        windowVals=d.values.slice(0,lb);
+        this.actual=d.values.slice(lb, lb+this.steps);
+        // store hist for draw
+        this.hist=windowVals.map(v=>Number(v));
+      }catch(e){ this.predInfo='failed to get window'; return; }
+
+      const body={model_id: parseInt(this.selectedId), window: windowVals, steps: this.steps};
+      // include true for MAE if we have actual
+      if(this.actual && this.actual.length===this.steps) body.true=this.actual;
+
+      try{
+        const resp=await fetch('/api/predict',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+        const data=await resp.json();
+        if(!resp.ok){ this.predInfo='error: '+(data.error||resp.status); return; }
+        this.pred=data.pred.map(v=>Number(v));
+        const mae=data.mae!==undefined?` MAE ${data.mae}`:'';
+        this.predInfo=`pred ${this.steps} steps — window ${lb} —${mae} — model #${data.model_id} ${data.model_type.toUpperCase()}`;
+        this.detailText=`window (${lb}): [${windowVals.slice(0,5).map(v=>Number(v).toFixed(2)).join(', ')} …]\npred (${this.steps}): [${this.pred.map(v=>v.toFixed(2)).join(', ')}]\nactual (${this.actual.length}): [${this.actual.map(v=>Number(v).toFixed(2)).join(', ')}]${mae?`\nmae: ${data.mae}`:''}\nmeta: ${JSON.stringify(data.meta)}`;
+        this.drawPred(); this.drawSlice();
+      }catch(e){ this.predInfo='predict failed: '+e.message; }
+    }
+  }
+}
+</script>
+</body>
+</html>

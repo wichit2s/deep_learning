@@ -1,0 +1,218 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Training — Jena Timeseries (RNN/LSTM/GRU) live</title>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.15.0/dist/cdn.min.js"></script>
+  <style>
+    body{font-family:sans-serif;background:#0f0f1e;color:#e5e7eb;display:flex;flex-direction:column;align-items:center;gap:14px;padding:18px}
+    canvas{border:1px solid #333;background:#1a1a2e;border-radius:6px}
+    a{color:#60a5fa}
+    .controls{display:flex;gap:8px;flex-wrap:wrap;align-items:end;justify-content:center}
+    .param{display:flex;flex-direction:column;gap:2px;font-size:11px;color:#9ca3af}
+    .param input,.param select{padding:5px 6px;border-radius:6px;border:1px solid #374151;background:#1f2937;color:#e5e7eb;font-size:12px}
+    .param input{width:72px}
+    .param select{min-width:90px}
+    button{padding:7px 14px;cursor:pointer;border:none;border-radius:6px;background:#4ade80;color:#111;font-weight:700;font-size:13px}
+    button:hover{background:#22c55e}
+    button.secondary{background:#374151;color:#e5e7eb}
+    button.secondary:hover{background:#4b5563}
+    button:disabled{opacity:0.45;cursor:not-allowed}
+    .card{background:#15152a;border:1px solid #2a2a4a;border-radius:10px;padding:14px}
+    #trainInfo{font-size:12px;color:#60a5fa;min-height:16px;text-align:center;font-family:monospace}
+    .loss-legend{font-size:11px;color:#9ca3af;display:flex;gap:12px;justify-content:center}
+    .legend-dot{width:10px;height:10px;border-radius:2px;display:inline-block}
+  </style>
+</head>
+<body>
+<div x-data="trainApp()" x-init="init()" style="display:flex;flex-direction:column;align-items:center;gap:14px;width:100%;max-width:1100px">
+  <h2 style="margin:4px 0">wk11 — Jena T (degC) — windowing <code>lookback</code> → <code>RNN / LSTM / GRU</code> live</h2>
+  <p style="font-size:12px;color:#9ca3af;max-width:860px;text-align:center;margin:0">
+    Jena Climate (<code>T degC</code> every 10 min). <b>Windowing</b>: <code>lookback</code> steps → predict next. <b>Scaling</b>: <code>MinMaxScaler</code> fit on train only (no leakage). <code>shuffle=False</code>. Train/test chronological. SSE streams <code>epoch train_loss val_loss MAE</code>.
+    <br>Defaults per slide: <code>lookback=60</code> · <code>LSTM 64×2</code> · <code>Adam lr=0.001</code> · <code>20 epochs</code> · <code>batch 256</code>
+  </p>
+
+  <!-- controls -->
+  <div class="card" style="display:flex;flex-direction:column;gap:10px;align-items:center;width:100%">
+    <div class="controls">
+      <label class="param">Model
+        <select x-model="model_type">
+          <option value="rnn">RNN</option>
+          <option value="lstm">LSTM</option>
+          <option value="gru">GRU</option>
+        </select>
+      </label>
+      <label class="param">Lookback<input type="number" x-model.number="lookback" min="5" max="240"></label>
+      <label class="param">Hidden<input type="number" x-model.number="hidden_size" min="4" max="256" step="8"></label>
+      <label class="param">Layers<input type="number" x-model.number="num_layers" min="1" max="4"></label>
+      <label class="param">Epochs<input type="number" x-model.number="epochs" min="1" max="100"></label>
+      <label class="param">LR<input type="number" x-model.number="lr" step="0.0005" min="0.00005" max="0.1"></label>
+      <label class="param">Batch<input type="number" x-model.number="batch_size" min="16" max="1024" step="16"></label>
+      <label class="param">Train size<input type="number" x-model.number="train_size" min="2000" max="400000" step="1000"></label>
+    </div>
+    <div class="controls">
+      <button @click="start()" :disabled="running">▶ Start training (SSE)</button>
+      <button class="secondary" @click="stop()" :disabled="!running">■ Stop</button>
+      <button class="secondary" @click="loadPreview()">↻ Jena preview</button>
+      <span style="font-size:11px;color:#6b7280" x-text="previewInfo"></span>
+    </div>
+    <div id="trainInfo" x-text="trainInfo"></div>
+    <div class="loss-legend"><span><span class="legend-dot" style="background:#4ade80"></span> train_loss</span><span><span class="legend-dot" style="background:#f87171"></span> val_loss</span><span><span class="legend-dot" style="background:#60a5fa"></span> pred vs actual (preview)</span></div>
+  </div>
+
+  <div style="display:flex;gap:14px;flex-wrap:wrap;justify-content:center;width:100%">
+    <div class="card" style="flex:1;min-width:340px;display:flex;flex-direction:column;align-items:center;gap:6px">
+      <div style="font-size:11px;color:#9ca3af">Loss curve (per epoch)</div>
+      <canvas x-ref="lossCv" width="520" height="200"></canvas>
+      <div style="font-size:11px;color:#6b7280" x-text="`epochs ${lossHist.length}${last ? ' — last train '+last.train_loss+' val '+last.val_loss+(last.mae?' MAE '+last.mae:'') : ''}`"></div>
+    </div>
+    <div class="card" style="flex:1;min-width:340px;display:flex;flex-direction:column;align-items:center;gap:6px">
+      <div style="font-size:11px;color:#9ca3af">Jena preview (top) & prediction preview (60 steps, live)</div>
+      <canvas x-ref="previewCv" width="520" height="200"></canvas>
+      <div style="font-size:11px;color:#6b7280">green = actual · blue = predicted (latest epoch) · grey = Jena raw</div>
+    </div>
+  </div>
+
+  <div class="card" style="width:100%;display:flex;flex-direction:column;gap:6px">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <span style="font-size:12px;color:#9ca3af">SSE log (last 8 epochs)</span>
+      <span style="font-size:11px;color:#6b7280" x-text="saveInfo"></span>
+    </div>
+    <div style="font-family:monospace;font-size:11px;background:#0f172a;border:1px solid #1e293b;border-radius:6px;padding:8px;max-height:160px;overflow:auto;white-space:pre" x-text="logText || '— no epochs yet —'"></div>
+    <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+      <a href="/">← home</a> · <a href="/predict/">→ predict with saved model</a> · <a href="/api/models">/api/models</a>
+    </div>
+  </div>
+</div>
+
+<script>
+function trainApp(){
+  return {
+    model_type:'lstm', lookback:60, hidden_size:64, num_layers:2, epochs:20, lr:0.001, batch_size:256, train_size:20000,
+    running:false, abort: null,
+    previewData:null, previewInfo:'—',
+    lossHist:[], last:null, saveInfo:'',
+    trainInfo:'Idle — click Start',
+    logText:'',
+
+    init(){
+      this.loadPreview(); this.drawLoss(); this.drawPreview();
+    },
+
+    loadPreview(){
+      this.previewInfo='loading…';
+      fetch('/api/jena/preview?n=900').then(r=>r.json()).then(d=>{
+        this.previewData=d; this.previewInfo=`Jena ${d.total} points — preview ${d.values.length}`;
+        this.drawPreview();
+      }).catch(()=> this.previewInfo='failed');
+    },
+
+    drawLoss(){
+      const cv=this.$refs.lossCv; if(!cv) return; const ctx=cv.getContext('2d');
+      const W=cv.width,H=cv.height; ctx.fillStyle='#1a1a2e'; ctx.fillRect(0,0,W,H);
+      if(this.lossHist.length===0){ ctx.fillStyle='#6b7280'; ctx.font='12px sans-serif'; ctx.textAlign='center'; ctx.fillText('loss appears each epoch',W/2,H/2); return; }
+      const pad=28;
+      let vals=[]; this.lossHist.forEach(h=>{ vals.push(h.train_loss); vals.push(h.val_loss); });
+      let mn=Math.min(...vals), mx=Math.max(...vals); if(mx===mn) mx=mn+0.001; const padY=(mx-mn)*0.2; mn-=padY; mx+=padY;
+      // grid
+      ctx.strokeStyle='#2a2a4a'; ctx.lineWidth=1;
+      for(let i=0;i<4;i++){ const y=pad+(H-2*pad)*i/3; ctx.beginPath(); ctx.moveTo(pad,y); ctx.lineTo(W-pad,y); ctx.stroke(); }
+      const drawLine=(key,color)=>{
+        ctx.strokeStyle=color; ctx.lineWidth=1.7; ctx.beginPath();
+        this.lossHist.forEach((h,i)=>{
+          const x=pad + (W-2*pad)*i/Math.max(1,this.lossHist.length-1);
+          const y=pad + (H-2*pad)*(1-(h[key]-mn)/(mx-mn));
+          if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+        }); ctx.stroke();
+      };
+      drawLine('train_loss','#4ade80'); drawLine('val_loss','#f87171');
+      // axes labels
+      ctx.fillStyle='#6b7280'; ctx.font='10px monospace'; ctx.textAlign='left'; ctx.fillText(mx.toFixed(4),4,pad+8); ctx.fillText(mn.toFixed(4),4,H-pad);
+      ctx.textAlign='right'; ctx.fillText('epoch',W-pad, H-4);
+    },
+
+    drawPreview(){
+      const cv=this.$refs.previewCv; if(!cv) return; const ctx=cv.getContext('2d');
+      const W=cv.width,H=cv.height; ctx.fillStyle='#1a1a2e'; ctx.fillRect(0,0,W,H);
+      const pad=10;
+      let vals=[];
+      if(this.previewData&&this.previewData.values) vals=this.previewData.values;
+      let actual=this.last&&this.last.actual_preview?this.last.actual_preview:null;
+      let pred=this.last&&this.last.pred_preview?this.last.pred_preview:null;
+      let base=vals.length?vals:[];
+      let merged=[];
+      if(base.length) merged=merged.concat(base);
+      if(actual) merged=merged.concat(actual);
+      if(pred) merged=merged.concat(pred);
+      if(merged.length===0){ ctx.fillStyle='#6b7280'; ctx.font='12px sans-serif'; ctx.textAlign='center'; ctx.fillText('preview appears after first epoch',W/2,H/2); return; }
+      let mn=Math.min(...merged), mx=Math.max(...merged); if(mx===mn) mx=mn+1; const padY=(mx-mn)*0.15; mn-=padY; mx+=padY;
+      const line=(arr,color, lw)=>{
+        if(!arr||arr.length<2) return;
+        ctx.strokeStyle=color; ctx.lineWidth=lw; ctx.beginPath();
+        arr.forEach((v,i)=>{
+          const x=pad + (W-2*pad)*i/(arr.length-1);
+          const y=pad + (H-2*pad)*(1-(v-mn)/(mx-mn));
+          if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+        }); ctx.stroke();
+      };
+      // base grey faint
+      if(vals.length>1) line(vals,'#3a3a5a',1);
+      if(actual) line(actual,'#4ade80',1.5);
+      if(pred) line(pred,'#60a5fa',1.7);
+      ctx.fillStyle='#9ca3af'; ctx.font='10px monospace'; ctx.textAlign='left';
+      ctx.fillText(mx.toFixed(1)+'°C',4,pad+8); ctx.fillText(mn.toFixed(1)+'°C',4,H-pad);
+    },
+
+    start(){
+      if(this.running) return;
+      this.running=true; this.lossHist=[]; this.last=null; this.saveInfo=''; this.logText=''; this.trainInfo='starting…';
+      const payload={
+        model_type:this.model_type, lookback:this.lookback, hidden_size:this.hidden_size,
+        num_layers:this.num_layers, epochs:this.epochs, lr:this.lr,
+        batch_size:this.batch_size, train_size:this.train_size
+      };
+      // fetch streaming
+      const ctrl=new AbortController(); this.abort=ctrl;
+      fetch('/api/train',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal:ctrl.signal})
+      .then(resp=>{
+        if(!resp.ok) throw new Error('train failed '+resp.status);
+        const reader=resp.body.getReader(); const dec=new TextDecoder(); let buf='';
+        const pump=()=> reader.read().then(({done,value})=>{
+          if(done){ this.running=false; this.abort=null; if(!this.saveInfo) this.trainInfo+=' — done'; return; }
+          buf+=dec.decode(value,{stream:true});
+          let parts=buf.split('\n\n'); buf=parts.pop();
+          for(const part of parts){
+            const t=part.trim(); if(!t.startsWith('data: ')) continue;
+            try{
+              const msg=JSON.parse(t.slice(6));
+              if(msg.error){ this.trainInfo='error: '+msg.error; this.running=false; continue; }
+              if(msg.type==='done'){ this.saveInfo=`saved #${msg.model_id} → ${msg.file_path}`; this.trainInfo=`done — epoch ${this.lossHist.length}/${this.epochs} — ${this.saveInfo}`; this.running=false; if(this.abort){ try{reader.cancel();}catch(e){} } continue; }
+              if(msg.epoch!==undefined){
+                this.lossHist.push(msg); this.last=msg;
+                this.trainInfo=`epoch ${msg.epoch+1}/${this.epochs} — train ${msg.train_loss} val ${msg.val_loss}`+(msg.mae!==undefined?` MAE ${msg.mae}`:'');
+                // log
+                const line=`ep ${String(msg.epoch).padStart(2,'0')} train=${msg.train_loss} val=${msg.val_loss}`+(msg.mae!==undefined?` mae=${msg.mae}`:'');
+                this.logText=(this.logText?this.logText+'\n':'')+line;
+                if(this.logText.split('\n').length>50) this.logText=this.logText.split('\n').slice(-50).join('\n');
+                this.drawLoss(); this.drawPreview();
+              }
+            }catch(e){}
+          }
+          return pump();
+        });
+        return pump();
+      }).catch(e=>{
+        if(e.name==='AbortError') return;
+        this.running=false; this.abort=null; this.trainInfo+=' — '+e.message;
+      });
+    },
+
+    stop(){
+      if(this.abort) try{this.abort.abort();}catch(e){}
+      this.running=false; this.abort=null; this.trainInfo+=' — stopped';
+    }
+  }
+}
+</script>
+</body>
+</html>
